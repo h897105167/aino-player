@@ -10238,7 +10238,8 @@ struct PopupHitClip {
 inline PopupChoice popup_choices(Ui& ui, uint64_t id, const Rect& anchor,
                                  const std::vector<std::string>& items, float wanted_width,
                                  float item_h, float fs, int selected, bool opened, uint64_t trigger_z,
-                                 const Rect* keep_open_area = nullptr, const MenuOptions* options = nullptr) {
+                                 const Rect* keep_open_area = nullptr, const MenuOptions* options = nullptr,
+                                 float separator_h = 0.0f) {
     PopupChoice result;
     if (items.empty()) return result;
     auto* im = ui.impl;
@@ -10254,15 +10255,25 @@ inline PopupChoice popup_choices(Ui& ui, uint64_t id, const Rect& anchor,
             if (item_enabled(i)) return i;
         return index;
     };
+    // 本地补丁（播放器侧）：分隔项（空标签）可单独指定行高。separator_h 为 0 时
+    // 一切沿用 item_h，与未打补丁的库行为一致。
+    const auto row_height = [&](int i) {
+        return separator_h > 0.0f && items[size_t(i)].empty() ? separator_h : item_h;
+    };
     const float below = std::max(0.0f, ui.height() - anchor.bottom() - 8.0f);
     const float above = std::max(0.0f, anchor.y - 8.0f);
-    const float desired_height = float(count) * item_h + 8.0f;
+    float desired_height = 8.0f;
+    for (int i = 0; i < count; ++i) desired_height += row_height(i);
     // Prefer the side that fits the whole menu; fitting a single row below must
     // not collapse a short menu when there is ample room above the anchor.
     const bool down = below >= desired_height || below >= above;
     const float available = std::max(down ? below : above, item_h + 8.0f);
-    const int rows = std::max(1, std::min(count, int((available - 8.0f) / item_h)));
-    const float h = float(rows) * item_h + 8.0f;
+    int rows = 0;
+    float h = 8.0f;
+    while (rows < count && (rows == 0 || h + row_height(rows) <= available + 0.001f)) {
+        h += row_height(rows);
+        ++rows;
+    }
     const float w = std::min(wanted_width, std::max(1.0f, ui.width() - 8.0f));
     const Rect list(clampf(anchor.x, 4.0f, std::max(4.0f, ui.width() - w - 4.0f)),
         clampf(down ? anchor.bottom() + 4.0f : anchor.y - h - 4.0f,
@@ -10321,9 +10332,12 @@ inline PopupChoice popup_choices(Ui& ui, uint64_t id, const Rect& anchor,
     {
         Ui::Impl::SeqFrameEnd layer(im);
         PopupHitClip clip(im, list);
+        float row_y = list.y + 4.0f;
         for (int r = 0; r < rows; ++r) {
             const int i = first + r;
-            const Rect row(list.x + 4, list.y + 4 + float(r) * item_h, list.w - 8, item_h);
+            const float rh = row_height(i);
+            const Rect row(list.x + 4, row_y, list.w - 8, rh);
+            row_y += rh;
             const uint64_t target = item_id(i);
             if (opened || i < previous_first || i >= previous_first + previous_rows)
                 im->anim[target * 83u + 1u] = 0.0f;
@@ -13275,8 +13289,10 @@ bool Ui::menu(const std::string& label, const std::vector<std::string>& items,
     if (open && !items.empty()) {
         float list_width = box.w;
         for (const auto& item : items) list_width = std::max(list_width, text_width(item, fs, 500) + (options.selected >= 0 ? 40.0f : 26.0f));
+        // 菜单行按字号紧凑排布，与触发按钮高度解耦（工具栏按钮 30px、行高 24px）；
+        // 分隔项固定 9px，空字符串不再占满一整行。
         const auto choice = detail::popup_choices(*this, id, box, items, list_width,
-            std::max(box.h, 24.0f), fs, options.selected, opened_by_activation, z_first, nullptr, &options);
+            std::max(fs + 10.0f, 24.0f), fs, options.selected, opened_by_activation, z_first, nullptr, &options, 9.0f);
         if (choice.index >= 0 || choice.dismissed) {
             detail::grab_focus(impl, id);
             impl->flags[id] = 0.0f;

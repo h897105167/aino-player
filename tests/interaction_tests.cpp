@@ -190,6 +190,11 @@ static void overlay_input_checks() {
     expect_blocked = true; draw();
     check(masked_ok && inner_press && raw_press,
           "custom background input is masked while the popup and raw_input retain the press");
+    // aino v0.5.5 起浮层打开会把焦点放到面板内首个可聚焦控件，所以上面注入的回车
+    // 在按下帧就会激活它一次；先确认按下帧没有穿透，再单独统计松开帧的鼠标路径。
+    check(background_clicks == 0 && inner_clicks >= 1,
+          "popup press reaches only the panel control");
+    inner_clicks = 0;
     for (int i = 0; i < 3; ++i) { input.down[i] = false; input.released[i] = true; }
     input.dragging = false; draw();
     check(masked_ok && inner_clicks == 1 && background_clicks == 0,
