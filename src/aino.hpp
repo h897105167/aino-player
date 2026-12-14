@@ -7106,6 +7106,9 @@ public:
         formats_.clear();
         layout_bytes_ = 0;
         target_.reset(); target1_.reset(); target_w_ = target_h_ = 0;
+        // 自定义 RenderingParams 由工厂创建且不持有工厂引用；必须先于 factory_ 释放，
+        // 否则退出时会在已销毁的工厂上 Release，表现为进程退出段错误。
+        params_cleartype_.reset(); params_gray_.reset();
         collection_.reset();
         if (loader_registered_ && factory_) factory_->UnregisterFontCollectionLoader(&loader_);
         loader_registered_ = false;
