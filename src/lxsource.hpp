@@ -915,7 +915,7 @@ inline const char* bootstrap_js() {
 // ---------------------------------------------------------------- 实现
 
 inline void Script::on_send(const std::string& event, const std::string& json) {
-    if (std::getenv("LX_TRACE")) std::fprintf(stderr, "[lx][send] %s %.400s\n", event.c_str(), json.c_str());
+    if (!platform::env("LX_TRACE").empty()) std::fprintf(stderr, "[lx][send] %s %.400s\n", event.c_str(), json.c_str());
     // 发布后声明只读，防止取流线程再次发送 inited 与其它消费者并发修改它。
     if (event != "inited" || declarations_frozen_) return;
     js::Value root;
@@ -1051,7 +1051,7 @@ inline bool Script::load(const std::string& path, const std::string& script, std
     JS_SetPropertyStr(ctx_, api, "b64decode", JS_NewCFunction(ctx_, detail::cb_b64d, "b64decode", 1));
     JS_SetPropertyStr(ctx_, api, "send", JS_NewCFunction(ctx_, detail::cb_send, "send", 2));
     JS_SetPropertyStr(ctx_, api, "log", JS_NewCFunction(ctx_, detail::cb_log, "log", 1));
-    JS_SetPropertyStr(ctx_, api, "debug", JS_NewBool(ctx_, std::getenv("LX_TRACE") != nullptr));
+    JS_SetPropertyStr(ctx_, api, "debug", JS_NewBool(ctx_, !platform::env("LX_TRACE").empty()));
     {
         // 直接传对象，不再转义整份源代码、构造大 JSON 字符串后再解析一遍。
         JSValue info = JS_NewObject(ctx_);

@@ -4284,7 +4284,8 @@ inline std::string font_family_from_file(const std::string& path) {
     const int path_units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data(), int(path.size()), nullptr, 0);
     std::wstring wide(size_t(std::max(path_units, 0)), L'\0');
     if (path_units <= 0 || !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data(), int(path.size()), wide.data(), path_units)) return {};
-    std::FILE* f = _wfopen(wide.c_str(), L"rb");
+    std::FILE* f = nullptr;
+    _wfopen_s(&f, wide.c_str(), L"rb");
 #else
     std::FILE* f = std::fopen(path.c_str(), "rb");
 #endif
@@ -6244,7 +6245,7 @@ inline bool font_face_installed(const wchar_t* face) {
     LOGFONTW lf{};
     lf.lfCharSet = DEFAULT_CHARSET;
     lf.lfPitchAndFamily = DEFAULT_PITCH | FF_DONTCARE;
-    std::wcsncpy(lf.lfFaceName, face, LF_FACESIZE - 1);
+    wcsncpy_s(lf.lfFaceName, LF_FACESIZE, face, _TRUNCATE);
     bool found = false;
     HDC dc = GetDC(nullptr);
     if (dc) {
@@ -6357,8 +6358,8 @@ public:
         if (utf8.size() > 4096) return float(sz.cx); // 限制每项字节，条目数预算才有意义。
         // 分批腾出空间，避免整表清空；unordered_map 的遍历顺序不是 LRU。
         if (measure_cache_.size() >= 2048) {
-            auto it = measure_cache_.begin();
-            for (int i = 0; i < 1024 && it != measure_cache_.end(); ++i) it = measure_cache_.erase(it);
+            auto victim = measure_cache_.begin();
+            for (int i = 0; i < 1024 && victim != measure_cache_.end(); ++i) victim = measure_cache_.erase(victim);
         }
         measure_cache_.emplace(h, std::make_pair(utf8, float(sz.cx)));
         return float(sz.cx);
@@ -6980,7 +6981,7 @@ class DirectWriteTextRenderer : public GdiTextRenderer {
             }
         }
         if (retain_paint) {
-            const size_t cost = pixel_bytes + text.size() + sizeof(PaintedText) + 64;
+            // 预算判定在下面真正插入前做，这里只清掉同键旧条目。
             auto existing = painted_.find(paint_key);
             if (existing != painted_.end()) {
                 painted_bytes_ -=
@@ -7686,8 +7687,8 @@ struct Ui::Impl {
 
     void schedule_caret() {
         if (measure_on) return;
-        const float phase = std::fmod(caret_blink, 1.06f);
-        const int delay = std::max(1, int(std::ceil(((phase < 0.62f ? 0.62f : 1.06f) - phase) * 1000.0f)));
+        const float caret_phase = std::fmod(caret_blink, 1.06f);
+        const int delay = std::max(1, int(std::ceil(((caret_phase < 0.62f ? 0.62f : 1.06f) - caret_phase) * 1000.0f)));
         const auto at = std::chrono::steady_clock::now() + std::chrono::milliseconds(delay);
         if (!timed_repaint || at < repaint_at) repaint_at = at;
         timed_repaint = true;
@@ -9562,8 +9563,8 @@ inline float glyph_adv(Ui::Impl* im, uint32_t cp, float pfs, int weight) {
     }
     const float w = im->text->measure(std::string(buf, size_t(n)), pfs, weight);
     if (im->adv_cache.size() > 8192) {                        // 不可控输入，别无限长
-        auto it = im->adv_cache.begin();                      // 同样只丢一半，保住热字形
-        for (int i = 0; i < 4096 && it != im->adv_cache.end(); ++i) it = im->adv_cache.erase(it);
+        auto victim = im->adv_cache.begin();                  // 同样只丢一半，保住热字形
+        for (int i = 0; i < 4096 && victim != im->adv_cache.end(); ++i) victim = im->adv_cache.erase(victim);
     }
     im->adv_cache.emplace(k, w);
     return w;
@@ -9642,11 +9643,26 @@ inline void layout_wrapped_lines(TextRenderer* tr, const std::string& text,
 // 内存有上限（默认 6 MB，环境变量 AINO_WRAP_BUDGET 可改，单位 KiB）：超了按
 // 最久未用淘汰。一段 20 万字的中文大约 1.6 MB 行文本，够放 3~4 段，覆盖
 // "正在看的文档 + 上一份文档"这种真实场景。
+// 读取环境变量（未设置时返回空串）。MSVC 上用 _dupenv_s，避免 CRT 的 getenv
+// 弃用告警；本文件必须保持单头自足，所以这里不借用 platform.hpp 的封装。
+inline std::string env_value(const char* name) {
+#if defined(_MSC_VER)
+    char* raw = nullptr;
+    size_t len = 0;
+    if (_dupenv_s(&raw, &len, name) != 0 || !raw) return {};
+    std::string value(raw);
+    std::free(raw);
+    return value;
+#else
+    const char* raw = std::getenv(name);
+    return raw ? std::string(raw) : std::string();
+#endif
+}
 inline size_t memory_budget_kib(const char* variable, size_t fallback) {
-    const char* value = std::getenv(variable);
-    if (!value || *value < '1' || *value > '9') return fallback;
+    const std::string value = env_value(variable);
+    if (value.empty() || value[0] < '1' || value[0] > '9') return fallback;
     char* end = nullptr;
-    const auto n = std::strtoull(value, &end, 10);
+    const auto n = std::strtoull(value.c_str(), &end, 10);
     if (!end || *end || !n || n > std::numeric_limits<size_t>::max() / 1024u) return fallback;
     return size_t(n) * 1024u;
 }
@@ -11459,12 +11475,12 @@ bool Ui::input(std::string* value, const Rect& box, const Style& st) {
         const std::string before = utf8_from_codepoints(cps, 0, cut);
         const std::string after  = utf8_from_codepoints(cps, cut);
         const float bx = box.x + pad - scroll;
-        const float bw = text_width(before, fs, 400);
-        draw_text(before, Rect(bx, box.y, std::max(bw, 1.0f), box.h), fg, ts);
-        draw_text(composition, Rect(bx + bw, box.y, comp_w + 2.0f, box.h), th.tint, ts);
-        fill_rect(Rect(bx + bw, box.cy() + fs * 0.60f, comp_w, 1.0f),
+        const float before_w = text_width(before, fs, 400);
+        draw_text(before, Rect(bx, box.y, std::max(before_w, 1.0f), box.h), fg, ts);
+        draw_text(composition, Rect(bx + before_w, box.y, comp_w + 2.0f, box.h), th.tint, ts);
+        fill_rect(Rect(bx + before_w, box.cy() + fs * 0.60f, comp_w, 1.0f),
                   th.tint.with_alpha(170), 0.0f);
-        draw_text(after, Rect(bx + bw + comp_w, box.y, std::max(box.w, 1.0f), box.h), fg, ts);
+        draw_text(after, Rect(bx + before_w + comp_w, box.y, std::max(box.w, 1.0f), box.h), fg, ts);
     } else {
         draw_text(shown, text_box, fg, ts);
     }
@@ -11980,9 +11996,9 @@ bool Ui::radio_group(const std::vector<std::string>& items, int* index, const Re
         // 选中时底下压一层强调色（圆点浮在上面）。
         const bool dk = th.window_bg.luminance() < 0.5f;
         if (t < 0.995f) {
-            Color base = dk ? Color(60, 60, 60, 214) : Color(246, 246, 246, 214);
-            base.a = uint8_t(float(base.a) * (1.0f - t) * (st.disabled ? 0.55f : 1.0f));
-            fill_rect_s(dot_r, base, dot * 0.5f, 0.0f);
+            Color shade = dk ? Color(60, 60, 60, 214) : Color(246, 246, 246, 214);
+            shade.a = uint8_t(float(shade.a) * (1.0f - t) * (st.disabled ? 0.55f : 1.0f));
+            fill_rect_s(dot_r, shade, dot * 0.5f, 0.0f);
             inner_shadow(dot_r, Color(0, 0, 0, uint8_t(20 * (1.0f - t))), dot * 0.5f, 2.0f, 0.5f);
             stroke_rect_s(dot_r, Color(0, 0, 0, 32), dot * 0.5f, 1.0f, 0.0f);
         }
@@ -12692,12 +12708,12 @@ bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
             const std::string before = utf8_from_codepoints(cps, 0, cut);
             const std::string after  = utf8_from_codepoints(cps, cut);
             const float bx = box.x + padx;
-            const float bw = text_width(before, fs, 400);
-            draw_text(before, Rect(bx, y, std::max(bw, 1.0f), lh), fg, ts);
-            draw_text(impl->ime_comp, Rect(bx + bw, y, comp_w + 2.0f, lh), th.tint, ts);
-            fill_rect(Rect(bx + bw, y + lh * 0.78f, comp_w, 1.0f),
+            const float before_w = text_width(before, fs, 400);
+            draw_text(before, Rect(bx, y, std::max(before_w, 1.0f), lh), fg, ts);
+            draw_text(impl->ime_comp, Rect(bx + before_w, y, comp_w + 2.0f, lh), th.tint, ts);
+            fill_rect(Rect(bx + before_w, y + lh * 0.78f, comp_w, 1.0f),
                       th.tint.with_alpha(170), 0.0f);
-            draw_text(after, Rect(bx + bw + comp_w, y, std::max(box.w, 1.0f), lh), fg, ts);
+            draw_text(after, Rect(bx + before_w + comp_w, y, std::max(box.w, 1.0f), lh), fg, ts);
         } else {
             draw_text(text_line, Rect(box.x + padx, y, std::max(box.w - padx * 2.0f, 1.0f), lh), fg, ts);
         }
@@ -15622,7 +15638,7 @@ struct Window::Impl {
     std::chrono::steady_clock::time_point clipboard_deadline;
     int clipboard_fd = -1;
     std::string clipboard_data;
-    void finish_clipboard(std::string text) {
+    void finish_clipboard(std::string value) {
         detail::cancel_clipboard_receive(this);
 #ifndef AINO_PLATFORM_WINDOWS
         if (clipboard_fd >= 0) ::close(clipboard_fd);
@@ -15630,7 +15646,7 @@ struct Window::Impl {
         clipboard_fd = -1; clipboard_data.clear();
         auto callback = std::move(clipboard_complete); clipboard_complete = {};
         need_frame = true;
-        if (callback) callback(std::move(text));
+        if (callback) callback(std::move(value));
     }
     // run() 期间指向 Window::render()。窗口过程里要"同步补一帧"时用它 ——
     // 拖边框缩放时主循环被 user32 的模态循环卡住，根本轮不到 run() 出帧。

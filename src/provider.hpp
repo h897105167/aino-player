@@ -250,9 +250,9 @@ inline JSValue host_cookie(JSContext* ctx, JSValueConst, int argc, JSValueConst*
 }
 
 inline JSValue host_http(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-    if (std::getenv("PROV_TRACE")) std::fprintf(stderr, "[prov] http...\n");
+    if (!platform::env("PROV_TRACE").empty()) std::fprintf(stderr, "[prov] http...\n");
     JSValue r = lx::detail::cb_http(ctx, JS_UNDEFINED, argc, argv);
-    if (std::getenv("PROV_TRACE")) std::fprintf(stderr, "[prov] http ok\n");
+    if (!platform::env("PROV_TRACE").empty()) std::fprintf(stderr, "[prov] http ok\n");
     return r;
 }
 
@@ -337,7 +337,7 @@ inline bool Provider::call(const char* fn, int argc, JSValue* argv, std::vector<
     if (!ctx_) { err = "provider 未加载"; return false; }
     // 宿主在启动线程加载、在检索线程调用，栈基准必须按当前线程刷新
     JS_UpdateStackTop(rt_);
-    if (std::getenv("PROV_TRACE")) std::fprintf(stderr, "[prov] call %s\n", fn);
+    if (!platform::env("PROV_TRACE").empty()) std::fprintf(stderr, "[prov] call %s\n", fn);
     JSValue f = JS_GetPropertyStr(ctx_, provider_, fn);
     if (!JS_IsFunction(ctx_, f)) {
         JS_FreeValue(ctx_, f);
@@ -346,7 +346,7 @@ inline bool Provider::call(const char* fn, int argc, JSValue* argv, std::vector<
     }
     JSValue r = JS_Call(ctx_, f, provider_, argc, argv);
     JS_FreeValue(ctx_, f);
-    if (std::getenv("PROV_TRACE")) std::fprintf(stderr, "[prov] %s returned\n", fn);
+    if (!platform::env("PROV_TRACE").empty()) std::fprintf(stderr, "[prov] %s returned\n", fn);
     if (JS_IsException(r)) {
         err = lx::detail::take_exception(ctx_);
         JS_FreeValue(ctx_, r);
@@ -656,9 +656,7 @@ private:
 };
 
 inline std::string default_dir() {
-    if (const char* e = std::getenv("AINO_PROVIDER_DIR")) {
-        if (*e) return e;
-    }
+    if (const std::string override_dir = platform::env("AINO_PROVIDER_DIR"); !override_dir.empty()) return override_dir;
 #ifdef _WIN32
     wchar_t buf[32768]{};
     if (GetModuleFileNameW(nullptr, buf, 32768)) {
