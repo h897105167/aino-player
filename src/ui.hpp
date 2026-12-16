@@ -2157,27 +2157,117 @@ static void account_card(Ctx& c, int site, const Rect& box) {
         {box.x + 16, box.y + 66, box.w - 32, 16}, error.empty() ? c.th.label3 : c.th.red, Style().font(10.5f));
 }
 static void storage_settings(Ctx& c, float x, float w, float y) {
-    const Rect paths{x, y + 28, w, 144};
+    auto& cfg = c.model.ui.webdav;
+    const float inner_w = std::max(120.0f, w - 32.0f);
+    const Rect dav{x, y + 28, w, 404};
+    settings_group(c, "WebDAV 云同步", dav);
+
+    // 1. 服务器地址
+    float top = dav.y + 14;
+    c.ui.draw_text("服务器地址", {x + 16, top, inner_w, 18}, c.th.label2, Style().font(11));
+    if (c.ui.input(&cfg.url, {x + 16, top + 22, inner_w, 30}, Style().font(11).hint("https://dav.example.com/dav/")))
+        c.model.ui.webdav_dirty = true;
+
+    // 2. 用户名 + 密码
+    top = dav.y + 76;
+    const float col_gap = 12.0f;
+    const float half_w = std::max(60.0f, (inner_w - col_gap) * 0.5f);
+    const float right_x = x + 16 + half_w + col_gap;
+    c.ui.draw_text("用户名", {x + 16, top, half_w, 18}, c.th.label2, Style().font(11));
+    if (c.ui.input(&cfg.username, {x + 16, top + 22, half_w, 30}, Style().font(11).hint("WebDAV 账号（可选）")))
+        c.model.ui.webdav_dirty = true;
+    c.ui.draw_text("密码 / 应用密码", {right_x, top, half_w, 18}, c.th.label2, Style().font(11));
+    const float toggle_pw_w = 48.0f;
+    if (c.ui.input(&cfg.password, {right_x, top + 22, std::max(40.0f, half_w - toggle_pw_w - 6.0f), 30},
+            Style().font(11).secret(!c.model.ui.webdav_show_password).hint("WebDAV 密码")))
+        c.model.ui.webdav_dirty = true;
+    if (c.ui.button(c.model.ui.webdav_show_password ? "隐藏" : "显示",
+            {right_x + half_w - toggle_pw_w, top + 22, toggle_pw_w, 30}, Style().ghost().font(10.5f)))
+        c.model.ui.webdav_show_password = !c.model.ui.webdav_show_password;
+
+    // 3. 远端目录
+    top = dav.y + 138;
+    c.ui.draw_text("远端目录", {x + 16, top, inner_w, 18}, c.th.label2, Style().font(11));
+    if (c.ui.input(&cfg.remote_dir, {x + 16, top + 22, inner_w, 30}, Style().font(11).hint("aino-player（将在目录下保存 sync-bundle.json）")))
+        c.model.ui.webdav_dirty = true;
+
+    settings_rule(c, dav, dav.y + 202);
+
+    // 4. 自动同步与 Cookie 同步选项
+    c.ui.draw_text("启动时自动同步", {x + 16, dav.y + 210, inner_w - 56, 20}, c.th.label, Style().font(12));
+    c.ui.muted_text(ellipsize(c.ui, "启动并加载音源后自动双向合并设置、歌单与订阅", inner_w - 56, 10.5f),
+        {x + 16, dav.y + 231, inner_w - 56, 16}, Style().font(10.5f));
+    if (c.ui.toggle(&cfg.auto_sync_on_start, {x + w - 54, dav.y + 218, 38, 22}))
+        c.model.ui.webdav_dirty = true;
+
+    settings_rule(c, dav, dav.y + 256);
+
+    c.ui.draw_text("同步账号登录 Cookie", {x + 16, dav.y + 264, inner_w - 56, 20}, c.th.label, Style().font(12));
+    c.ui.muted_text(ellipsize(c.ui, "包含网易云 / QQ 登录态，仅建议在私人可信 WebDAV 开启", inner_w - 56, 10.5f),
+        {x + 16, dav.y + 285, inner_w - 56, 16}, Style().font(10.5f));
+    if (c.ui.toggle(&cfg.sync_cookies, {x + w - 54, dav.y + 272, 38, 22}))
+        c.model.ui.webdav_dirty = true;
+
+    settings_rule(c, dav, dav.y + 310);
+
+    // 5. 操作按钮
+    const bool busy = webdav_busy();
+    const float btn_gap = 8.0f;
+    const float btn_w = std::min(96.0f, std::max(64.0f, (inner_w - 3 * btn_gap) * 0.25f));
+    Style act_primary = Style().primary().font(11); act_primary.disabled = busy;
+    Style act = Style().font(11); act.disabled = busy;
+    Style act_ghost = Style().ghost().font(11); act_ghost.disabled = busy;
+    const float btn_y = dav.y + 322;
+    if (c.ui.button(busy ? "同步中…" : "立即同步", {x + 16, btn_y, btn_w, 28}, act_primary)) webdav_sync(false);
+    if (c.ui.button("上传到云端", {x + 16 + (btn_w + btn_gap), btn_y, btn_w, 28}, act)) webdav_upload();
+    if (c.ui.button("从云端拉取", {x + 16 + 2 * (btn_w + btn_gap), btn_y, btn_w, 28}, act)) webdav_download();
+    if (c.ui.button("测试连接", {x + 16 + 3 * (btn_w + btn_gap), btn_y, btn_w, 28}, act_ghost)) webdav_test_connection();
+
+    // 6. 状态栏
+    const auto& progress = webdav_progress();
+    std::string status_text;
+    Color status_color = c.th.label3;
+    if (!progress.empty()) {
+        status_text = progress;
+        status_color = c.th.tint;
+    } else if (!cfg.last_status.empty()) {
+        status_text = cfg.last_sync_at > 0
+            ? ("上次同步 " + lx::sub::format_timestamp(cfg.last_sync_at) + " · " + cfg.last_status)
+            : cfg.last_status;
+        status_color = cfg.last_ok ? c.th.label2 : c.th.red;
+    } else {
+        status_text = "同步范围：设置、快捷键、均衡器、收藏与歌单、在线音源订阅列表。";
+    }
+    c.ui.draw_text(status_text, {x + 16, dav.y + 360, inner_w, 34}, status_color, Style().font(10.5f).wrap_text().top());
+
+    const bool plain_http = music::text::lower_ascii(music::text::trim(cfg.url)).rfind("http://", 0) == 0;
+    c.ui.draw_text(
+        plain_http ? "提示：当前使用明文 HTTP 连接，建议仅用于局域网或改用 HTTPS。"
+                   : "拉取/同步前会自动备份本机歌单；多设备双向同步会自动合并收藏、歌单与订阅。",
+        {x + 2, dav.bottom() + 10, w - 4, 30}, plain_http ? c.th.red : c.th.label3, Style().font(10.5f).wrap_text().top());
+
+    const float base_y = dav.bottom() + 48;
+    const Rect paths{x, base_y + 28, w, 144};
     settings_group(c, "存储位置", paths);
-    auto path_row = [&](const char* name, const std::string& path, float top) {
-        c.ui.draw_text(name, {x + 16, top + 12, w - 112, 20}, c.th.label, Style().font(12));
-        c.ui.muted_text(ellipsize(c.ui, path, w - 112, 10.5f), {x + 16, top + 37, w - 112, 18}, Style().font(10.5f));
-        if (c.ui.button("打开", {x + w - 76, top + 22, 60, 26}, Style().font(11))) open_data_directory(path);
+    auto path_row = [&](const char* name, const std::string& path, float row_top) {
+        c.ui.draw_text(name, {x + 16, row_top + 12, w - 112, 20}, c.th.label, Style().font(12));
+        c.ui.muted_text(ellipsize(c.ui, path, w - 112, 10.5f), {x + 16, row_top + 37, w - 112, 18}, Style().font(10.5f));
+        if (c.ui.button("打开", {x + w - 76, row_top + 22, 60, 26}, Style().font(11))) open_data_directory(path);
     };
     path_row("配置、收藏与歌单", c.model.paths.config, paths.y);
     settings_rule(c, paths, paths.y + 72);
     path_row("播放缓存", c.model.paths.cache, paths.y + 72);
-    const Rect data{x, y + 220, w, 264};
+    const Rect data{x, base_y + 220, w, 264};
     settings_group(c, "管理数据", data);
     const char* names[] = {"账号登录信息", "本地收藏与歌单", "当前播放队列", "播放与封面缓存"};
     const char* details[] = {"退出账号，清除本机保存的 Cookie", "收藏、命名歌单与在线歌单快照", "清除队列及其恢复记录", "保留播放中和其他运行实例的文件"};
     const ClearAction actions[] = {ClearAction::Cookies, ClearAction::Library, ClearAction::Queue, ClearAction::Cache};
     for (int i = 0; i < 4; ++i) {
-        const float top = data.y + i * 66;
-        c.ui.draw_text(names[i], {x + 16, top + 10, w - 112, 20}, c.th.label, Style().font(12));
-        c.ui.muted_text(ellipsize(c.ui, details[i], w - 112, 10.5f), {x + 16, top + 34, w - 112, 18}, Style().font(10.5f));
-        if (c.ui.button("清除…", {x + w - 80, top + 20, 64, 26}, Style().ghost().font(11).color(c.th.red))) c.model.ui.clear_action = actions[i];
-        if (i < 3) settings_rule(c, data, top + 66);
+        const float row_top = data.y + i * 66;
+        c.ui.draw_text(names[i], {x + 16, row_top + 10, w - 112, 20}, c.th.label, Style().font(12));
+        c.ui.muted_text(ellipsize(c.ui, details[i], w - 112, 10.5f), {x + 16, row_top + 34, w - 112, 18}, Style().font(10.5f));
+        if (c.ui.button("清除…", {x + w - 80, row_top + 20, 64, 26}, Style().ghost().font(11).color(c.th.red))) c.model.ui.clear_action = actions[i];
+        if (i < 3) settings_rule(c, data, row_top + 66);
     }
     c.ui.muted_text("清除前会再次确认。已下载的音乐和本地音频文件会保留。", {x + 2, data.bottom() + 12, w - 4, 36}, Style().font(10.5f).wrap_text());
     c.ui.subheading("收藏与歌单备份", {x, data.bottom() + 64, w, 24});
@@ -2716,7 +2806,7 @@ static void tab_settings(Ctx& c) {
         c.model.ui.update_settings = c.model.ui.overlay_settings = c.model.ui.audio_effects_open = false;
         if (selected == 4) list_backups();
     }
-    const float content_height = selected == 6 ? shortcuts_content_height(w) : selected == 4 ? 1070.0f : selected == 5 ? 510.0f : selected == 3 ? 500.0f : selected == 2 ? (c.model.ui.audio_effects_open ? 720.0f : 1210.0f) : selected == 1 ? 360.0f : c.model.ui.overlay_settings ? 1090.0f : c.model.ui.update_settings ? 454.0f + update_notes(c, x, w, 0, false) : 814.0f;
+    const float content_height = selected == 6 ? shortcuts_content_height(w) : selected == 4 ? 1560.0f : selected == 5 ? 510.0f : selected == 3 ? 500.0f : selected == 2 ? (c.model.ui.audio_effects_open ? 720.0f : 1210.0f) : selected == 1 ? 360.0f : c.model.ui.overlay_settings ? 1090.0f : c.model.ui.update_settings ? 454.0f + update_notes(c, x, w, 0, false) : 814.0f;
     const Rect viewport{x - focus_padding, 132, w + 2 * focus_padding, c.bar_y - 148};
     const int page = selected == 0 ? (c.model.ui.overlay_settings ? 10 : c.model.ui.update_settings ? 11 : 0)
         : selected == 2 && c.model.ui.audio_effects_open ? 12 : selected;
