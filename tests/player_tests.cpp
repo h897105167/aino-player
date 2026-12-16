@@ -1041,7 +1041,7 @@ int main(int argc, char** argv) {
             library::Playlist p_conflict_local;
             p_conflict_local.key = "pl-shared"; p_conflict_local.name = "Shared Local"; p_conflict_local.tracks.push_back(make_track("301", "Old"));
             local_lib.upsert(p_conflict_local);
-            local_lib.lyric_preferences["uid-a"] = {150, "", "local-lrc"};
+            local_lib.lyric_preferences["uid-a"] = {150, "", "111111"};
 
             remote_lib.playlists.front().tracks.push_back(make_track("102", "Shared Fav"));
             remote_lib.playlists.front().tracks.push_back(make_track("103", "Remote Fav"));
@@ -1051,8 +1051,8 @@ int main(int argc, char** argv) {
             library::Playlist p_conflict_remote;
             p_conflict_remote.key = "pl-shared"; p_conflict_remote.name = "Shared Remote"; p_conflict_remote.tracks.push_back(make_track("302", "New"));
             remote_lib.upsert(p_conflict_remote);
-            remote_lib.lyric_preferences["uid-a"] = {-200, "", "remote-lrc"};
-            remote_lib.lyric_preferences["uid-b"] = {0, "/tmp/b.lrc", "remote-only-lrc"};
+            remote_lib.lyric_preferences["uid-a"] = {-200, "", "222222"};
+            remote_lib.lyric_preferences["uid-b"] = {0, "/tmp/b.lrc", "333333"};
 
             lx::sub::Subscription s_local;
             s_local.id = "s1"; s_local.url = "https://m-api.ceseet.me/script"; s_local.name = "fish_music";
@@ -1085,9 +1085,9 @@ int main(int argc, char** argv) {
             }
             check(has_local_only && has_remote_only && shared_is_remote,
                   "merged playlists keep unique from both sides and honor prefer_remote");
-            check(merged_lib.lyric_preferences.at("uid-a").netease_id == "remote-lrc" &&
+            check(merged_lib.lyric_preferences.at("uid-a").netease_id == "222222" &&
                   merged_lib.lyric_preferences.at("uid-a").offset_ms == -200 &&
-                  merged_lib.lyric_preferences.at("uid-b").netease_id == "remote-only-lrc",
+                  merged_lib.lyric_preferences.at("uid-b").netease_id == "333333",
                   "merged lyric preferences combine both sides");
 
             std::vector<lx::sub::Subscription> added;
