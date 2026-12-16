@@ -14,6 +14,7 @@
 #include "qqapi.hpp"
 #include "radio.hpp"
 #include "sources.hpp"
+#include "lx_subscription.hpp"
 #include "tag.hpp"
 #include "../assets/aino_icon.hpp"
 #include <algorithm>
@@ -302,6 +303,9 @@ struct UiState {
     int pl_site = 2;
     int sources_tab = 0;   // 音源页：0 = 第三方音源，1 = 自带接口
     bool sources_show_failed = false;  // 是否展开"没能加载"的脚本
+    bool source_sub_open = false;      // 链接导入与订阅管理弹窗
+    bool source_sub_save = true;       // 导入链接时默认保存为订阅
+    std::string source_sub_url;
     std::string playlist_link;
     std::string local_name;
     std::string local_folder;
@@ -578,14 +582,16 @@ std::string default_download_dir();
 } // namespace player
 
 namespace player {
-enum class LxTask { None, Import, Fetch, Reload };
+enum class LxTask { None, Import, Fetch, Reload, Subscribe };
 struct LxSourceView {
     struct Platform { std::string name, status, detail; int state = 0; }; // 0 未测，1 检测，2 可用，3 失败，4 不支持，5 未完成，6 冷却。
     std::array<Platform, 5> platforms;
     std::string name, version, error, file;   // file 是磁盘上的完整路径，删除时用它
+    std::string subscription_id, subscription_url, subscription_status;
     bool ok = false;
     bool removed = false;
     bool fixed = false;
+    bool subscribed = false;
     int health_rank = 1;
     int latency_ms = 300001;
     int selection_position = 100000;
@@ -595,6 +601,13 @@ LxTask source_task();
 const std::string& source_fetch_progress();
 const std::string& source_fetch_summary();
 const std::vector<LxSourceView>& lx_source_status();
+const std::vector<lx::sub::Subscription>& lx_source_subscriptions();
+bool lx_subscriptions_auto_update();
+void lx_set_subscriptions_auto_update(bool enabled);
+void lx_import_source_url(const std::string& url, bool subscribe);
+void lx_update_subscription(const std::string& id);
+void lx_update_all_subscriptions(bool silent_if_empty = false);
+void lx_remove_subscription(const std::string& id);
 music::Source source_order_platform();
 bool lx_sources_loading();
 void lx_import_source();
@@ -2992,13 +3005,17 @@ music::Source source_order_platform() {
 const std::vector<LxSourceView>& lx_source_status() {
     static std::vector<LxSourceView> cached;
     static unsigned cached_revision = ~0u;
+    static unsigned cached_sub_revision = ~0u;
     static int cached_platform = -1, cached_quality = -1;
     static bool cached_smart = true;
     static unsigned long long cached_until = 0;
     const auto revision = lx::Engine::instance().revision();
+    const auto sub_revision = lx::sub::Store::instance().revision();
     const auto platform = source_order_platform();
     const auto now = platform::ticks();
-    if (revision == cached_revision && cached_platform == int(platform) && cached_quality == g_ui.settings.quality && cached_smart == g_ui.settings.source_smart_switch && now < cached_until) return cached;
+    if (revision == cached_revision && sub_revision == cached_sub_revision &&
+        cached_platform == int(platform) && cached_quality == g_ui.settings.quality &&
+        cached_smart == g_ui.settings.source_smart_switch && now < cached_until) return cached;
     cached_smart = g_ui.settings.source_smart_switch;
     cached_platform = int(platform); cached_quality = g_ui.settings.quality; cached_until = now + 60000;
     const auto order = lx::Engine::instance().selection_order(music::lx_platform_key(platform), g_ui.settings.quality);
@@ -3007,19 +3024,25 @@ const std::vector<LxSourceView>& lx_source_status() {
     const auto errors = lx::Engine::instance().runtime_errors();
     const auto checks = lx::Engine::instance().health();
     const auto timings = lx::Engine::instance().timings();
+    const auto subs_by_file = lx::sub::Store::instance().by_file_key();
     const std::array<music::Source, 5> platforms{music::Source::Netease, music::Source::QQ, music::Source::Kuwo, music::Source::Kugou, music::Source::Migu};
     std::array<std::vector<lx::Engine::Selection>, 5> platform_orders;
     for (size_t i = 0; i < platforms.size(); ++i) {
         platform_orders[i] = lx::Engine::instance().selection_order(music::lx_platform_key(platforms[i]), g_ui.settings.quality);
         if (std::any_of(platform_orders[i].begin(), platform_orders[i].end(), [](const auto& item) { return item.availability == 2 || item.availability == 4; })) cached_until = now + 1000;
     }
-    for (const auto& e : lx::Engine::instance().entries()) {
+    for (const auto& info : lx::Engine::instance().script_infos()) {
         LxSourceView v;
-        v.name = e.first; v.file = e.second; v.ok = true;
-        auto key = platform::fs::u8path(e.second).filename().u8string();
-#ifdef _WIN32
-        key = music::text::lower_ascii(key);
-#endif
+        v.name = info.name; v.version = info.version; v.file = info.file; v.ok = true;
+        const auto key = lx::Engine::canonical_file_key(info.file);
+        const auto sub_it = subs_by_file.find(key);
+        if (sub_it != subs_by_file.end()) {
+            v.subscribed = true;
+            v.subscription_id = sub_it->second.id;
+            v.subscription_url = sub_it->second.url;
+            v.subscription_status = sub_it->second.last_status;
+            if (v.version.empty()) v.version = sub_it->second.version;
+        }
         const auto error = errors.find(key);
         if (error != errors.end()) {
             for (const auto& item : error->second) {
@@ -3131,9 +3154,16 @@ const std::vector<LxSourceView>& lx_source_status() {
     }
     for (const auto& file : lx::Engine::instance().removed_files()) {
         LxSourceView v; v.name = file; v.file = platform::join(dir, file); v.removed = true;
+        const auto sub_it = subs_by_file.find(lx::Engine::canonical_file_key(file));
+        if (sub_it != subs_by_file.end()) {
+            v.subscribed = true;
+            v.subscription_id = sub_it->second.id;
+            v.subscription_url = sub_it->second.url;
+            v.subscription_status = sub_it->second.last_status;
+        }
         v.error = "已从应用移除 · 源文件保留"; out.push_back(std::move(v));
     }
-    cached = std::move(out); cached_revision = revision;
+    cached = std::move(out); cached_revision = revision; cached_sub_revision = sub_revision;
     return cached;
 }
 
@@ -3358,6 +3388,196 @@ void lx_import_source() {
             if (copied > 1 || names.size() < 40) msg += "（" + names + "）";
             msg += "，其中可用 " + std::to_string(n) + " 个";
             toast(msg, 6000);
+        });
+    });
+}
+
+const std::vector<lx::sub::Subscription>& lx_source_subscriptions() {
+    static std::vector<lx::sub::Subscription> cached;
+    static unsigned cached_revision = ~0u;
+    auto& store = lx::sub::Store::instance();
+    store.load();
+    const unsigned revision = store.revision();
+    if (revision != cached_revision) {
+        cached = store.list();
+        cached_revision = revision;
+    }
+    return cached;
+}
+
+bool lx_subscriptions_auto_update() {
+    return lx::sub::Store::instance().auto_update_on_start();
+}
+
+void lx_set_subscriptions_auto_update(bool enabled) {
+    std::string error;
+    if (!lx::sub::Store::instance().set_auto_update_on_start(enabled, error)) {
+        toast(error.empty() ? "保存订阅设置失败" : error, 6000);
+        return;
+    }
+    request_frame();
+}
+
+static void lx_run_subscriptions_batch(bool silent_if_empty, bool startup_mode) {
+    auto& store = lx::sub::Store::instance();
+    if (!store.load()) {
+        const auto err = store.store_error();
+        if (!startup_mode && !err.empty()) post_ui([err] { toast(err, 6000); });
+        return;
+    }
+    const auto list = store.list();
+    if (list.empty()) {
+        if (!silent_if_empty) post_ui([] { toast("暂无已订阅音源，请先通过链接添加订阅"); });
+        return;
+    }
+    const auto dir = lx::default_dir();
+    if (dir.empty()) {
+        if (!startup_mode) post_ui([] { toast("无法访问用户音源目录", 6000); });
+        return;
+    }
+    const auto started = std::chrono::steady_clock::now();
+    const auto deadline = started + std::chrono::seconds(45);
+    const size_t total = list.size();
+    std::atomic<size_t> next{0};
+    std::mutex result_mutex;
+    size_t completed = 0;
+    int updated = 0, unchanged = 0, failed = 0;
+    std::string failed_names;
+
+    if (!startup_mode) {
+        post_ui([total] { g_lx_fetch_progress = "正在更新订阅 0/" + std::to_string(total) + "…"; });
+    }
+
+    auto worker = [&] {
+        net::CancelScope budget([&] {
+            return g_shutdown.load() || std::chrono::steady_clock::now() >= deadline;
+        });
+        for (;;) {
+            const size_t idx = next.fetch_add(1);
+            if (idx >= total || g_shutdown.load()) return;
+            const auto& sub = list[idx];
+            lx::sub::SyncOutcome outcome;
+            try {
+                outcome = lx::sub::pull_and_install(sub.url, true, dir, lx::Engine::instance(), store, &sub);
+            } catch (const std::exception& e) {
+                outcome.kind = lx::sub::SyncOutcome::Kind::Failed;
+                outcome.error = e.what();
+            } catch (...) {
+                outcome.kind = lx::sub::SyncOutcome::Kind::Failed;
+                outcome.error = "更新异常";
+            }
+            std::lock_guard<std::mutex> lock(result_mutex);
+            ++completed;
+            if (outcome.kind == lx::sub::SyncOutcome::Kind::Updated || outcome.kind == lx::sub::SyncOutcome::Kind::Imported) {
+                ++updated;
+            } else if (outcome.kind == lx::sub::SyncOutcome::Kind::Unchanged) {
+                ++unchanged;
+            } else {
+                ++failed;
+                if (failed_names.size() < 120) {
+                    failed_names += (failed_names.empty() ? "" : " ") + (sub.name.empty() ? sub.file : sub.name);
+                }
+            }
+            if (!startup_mode) {
+                const std::string progress = "正在更新订阅 " + std::to_string(completed) + "/" + std::to_string(total) +
+                    " · 更新 " + std::to_string(updated) + " · 最新 " + std::to_string(unchanged) +
+                    " · 失败 " + std::to_string(failed);
+                post_ui([progress] { g_lx_fetch_progress = progress; });
+            }
+        }
+    };
+
+    {
+        background::ThreadGroup pool;
+        const size_t threads = std::min<size_t>(3, total);
+        for (size_t i = 0; i < threads; ++i) pool.emplace_back(worker);
+        pool.join();
+    }
+    if (g_shutdown.load()) return;
+    const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - started).count();
+    post_ui([updated, unchanged, failed, failed_names, seconds, startup_mode] {
+        if (!startup_mode) g_lx_fetch_progress.clear();
+        std::string summary = "订阅更新：更新 " + std::to_string(updated) + " · 最新 " + std::to_string(unchanged);
+        if (failed) summary += " · 失败 " + std::to_string(failed) + "（" + failed_names + "），已保留原脚本";
+        summary += " · " + std::to_string(seconds) + " 秒";
+        g_lx_fetch_summary = summary;
+        if (!startup_mode || updated > 0 || failed > 0) toast(summary, 7000);
+    });
+}
+
+void lx_import_source_url(const std::string& raw_url, bool subscribe) {
+    std::string normalized, norm_err;
+    if (!lx::sub::normalize_url(raw_url, normalized, norm_err)) {
+        toast(norm_err, 5000);
+        return;
+    }
+    lx_source_task(LxTask::Subscribe, [normalized, raw_url, subscribe] {
+        post_ui([normalized] { g_lx_fetch_progress = "正在从链接拉取音源源码：" + normalized; });
+        const auto dir = lx::default_dir();
+        net::CancelScope budget([] { return g_shutdown.load(); });
+        const auto outcome = lx::sub::pull_and_install(
+            normalized, subscribe, dir, lx::Engine::instance(), lx::sub::Store::instance());
+        if (g_shutdown.load()) return;
+        post_ui([outcome, raw_url] {
+            g_lx_fetch_progress.clear();
+            if (outcome.kind == lx::sub::SyncOutcome::Kind::Failed) {
+                g_lx_fetch_summary = "链接导入失败：" + outcome.error;
+                toast(g_lx_fetch_summary, 7000);
+                return;
+            }
+            if (g_ui.source_sub_url == raw_url) g_ui.source_sub_url.clear();
+            g_lx_fetch_summary = outcome.message;
+            toast(outcome.message, 6000);
+        });
+    });
+}
+
+void lx_update_subscription(const std::string& id) {
+    lx::sub::Subscription target;
+    if (!lx::sub::Store::instance().find_by_id(id, target)) {
+        toast("未找到该订阅记录");
+        return;
+    }
+    lx_source_task(LxTask::Subscribe, [target] {
+        const std::string label = target.name.empty() ? target.file : target.name;
+        post_ui([label] { g_lx_fetch_progress = "正在更新订阅：" + label + "…"; });
+        const auto dir = lx::default_dir();
+        net::CancelScope budget([] { return g_shutdown.load(); });
+        const auto outcome = lx::sub::pull_and_install(
+            target.url, true, dir, lx::Engine::instance(), lx::sub::Store::instance(), &target);
+        if (g_shutdown.load()) return;
+        post_ui([outcome, label] {
+            g_lx_fetch_progress.clear();
+            if (outcome.kind == lx::sub::SyncOutcome::Kind::Failed) {
+                g_lx_fetch_summary = "更新订阅失败（" + label + "）：" + outcome.error;
+                toast(g_lx_fetch_summary, 7000);
+                return;
+            }
+            g_lx_fetch_summary = outcome.message;
+            toast(outcome.message, 6000);
+        });
+    });
+}
+
+void lx_update_all_subscriptions(bool silent_if_empty) {
+    if (lx_source_subscriptions().empty()) {
+        if (!silent_if_empty) toast("暂无已订阅音源，请先通过链接添加订阅");
+        return;
+    }
+    lx_source_task(LxTask::Subscribe, [silent_if_empty] {
+        lx_run_subscriptions_batch(silent_if_empty, false);
+    });
+}
+
+void lx_remove_subscription(const std::string& id) {
+    run_task([id] {
+        lx::sub::Subscription removed;
+        std::string error;
+        const bool ok = lx::sub::Store::instance().remove_by_id(id, &removed, error);
+        post_ui([ok, removed, error] {
+            if (!ok) { toast(error.empty() ? "取消订阅失败" : error, 5000); return; }
+            const std::string label = removed.name.empty() ? removed.file : removed.name;
+            toast("已取消订阅 " + label + "（本地脚本保留，如需停用请在音源列表移除）", 6000);
         });
     });
 }
@@ -6375,6 +6595,11 @@ void bootstrap(bool initial_search, bool smoke_test) {
 #endif
             if (g_shutdown.load()) return;
             if (lx::Engine::instance().load_dir(dir) < 0) throw std::runtime_error(lx::Engine::instance().preferences_error());
+            auto& sub_store = lx::sub::Store::instance();
+            sub_store.load();
+            if (!g_shutdown.load() && sub_store.auto_update_on_start()) {
+                lx_run_subscriptions_batch(true, true);
+            }
             lx::Engine::instance().restore_metrics(platform::network_signature());
             if (!migration_error.empty()) post_ui([migration_error] { toast("部分旧音源未迁移，请重新导入：" + migration_error, 6000); });
         });

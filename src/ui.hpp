@@ -1706,37 +1706,52 @@ struct SourceDrag { std::string file, target; float last_scroll = 0; };
 static SourceDrag source_drag;
 static void source_tab_scripts(Ctx& c, const Rect& area) {
     const auto& all = lx_source_status();
+    const auto& subs = lx_source_subscriptions();
     std::vector<const LxSourceView*> good, bad;
     for (const auto& item : all) (item.ok ? good : bad).push_back(&item);
     const bool show_bad = c.model.ui.sources_show_failed;
 
-    const bool compact_head = area.w < 760;
+    const bool compact_head = area.w < 840;
     const float header_extra = compact_head ? 40.0f : 0.0f;
     const Rect head{area.x, area.y, area.w, 176.0f + header_extra};
     c.ui.panel(head, Style().corner(12));
     c.ui.draw_text("第三方音源", {head.x + 20, head.y + 14, 160, 20}, c.th.label, Style().font(14).weight(600));
     std::string stat = std::to_string(good.size()) + " 个已初始化";
+    if (!subs.empty()) stat += " · " + std::to_string(subs.size()) + " 个订阅";
     if (!bad.empty()) stat += " · " + std::to_string(bad.size()) + " 个未加载";
-    const float stat_w = compact_head ? head.w - 150 : head.w - 530;
+    const float stat_w = std::max(40.0f, compact_head ? head.w - 150 : head.w - 570);
     c.ui.muted_text(ellipsize(c.ui, stat, stat_w, 10.5f), {head.x + 130, head.y + 17, stat_w, 18}, Style().font(10.5f));
 
     const float by = head.y + 14 + header_extra;
-    auto source_action = Style().font(11.5f);
-    source_action.disabled = source_task() != LxTask::None;
-    if (c.ui.button("打开目录", {head.right() - 384, by, 84, 26}, Style().ghost().font(11.5f)))
+    const auto task = player::source_task();
+    auto source_action = Style().font(11.0f);
+    source_action.disabled = task != LxTask::None;
+    const float btn_w = area.w < 480 ? 68.0f : 78.0f;
+    const float btn_gap = area.w < 480 ? 4.0f : 6.0f;
+    const float right_edge = head.right() - 16.0f;
+    const float x_reload = right_edge - btn_w;
+    const float x_online = x_reload - btn_gap - btn_w;
+    const float x_sub = x_online - btn_gap - btn_w;
+    const float x_import = x_sub - btn_gap - btn_w;
+    const float x_dir = x_import - btn_gap - btn_w;
+    if (c.ui.button("打开目录", {x_dir, by, btn_w, 26}, Style().ghost().font(11.0f)))
         open_data_directory(lx::default_dir());
-    if (c.ui.button("导入音源", {head.right() - 292, by, 84, 26}, source_action)) lx_import_source();
-    if (c.ui.button("在线获取", {head.right() - 200, by, 84, 26}, source_action)) lx_fetch_online_sources();
-    if (c.ui.button("重新加载", {head.right() - 108, by, 92, 26}, source_action.ghost())) lx_reload_sources();
+    if (c.ui.button("导入音源", {x_import, by, btn_w, 26}, source_action)) lx_import_source();
+    if (c.ui.button("链接订阅", {x_sub, by, btn_w, 26}, Style().primary().font(11.0f))) {
+        c.model.ui.source_sub_open = true;
+        c.ui.set_focus(&c.model.ui.source_sub_url);
+    }
+    if (c.ui.button("在线获取", {x_online, by, btn_w, 26}, source_action)) lx_fetch_online_sources();
+    if (c.ui.button("重新加载", {x_reload, by, btn_w, 26}, source_action.ghost())) lx_reload_sources();
 
     // 初始化只执行本地脚本；是否请求它自己的接口由脚本决定。
-    const auto source_task = player::source_task();
-    const std::string note = source_task == LxTask::Fetch && !source_fetch_progress().empty()
+    const std::string note = (task == LxTask::Fetch || task == LxTask::Subscribe) && !source_fetch_progress().empty()
         ? source_fetch_progress()
         : lx_sources_loading()
         ? std::string("正在初始化音源脚本…（部分脚本会访问自身接口）")
-        : source_task == LxTask::Fetch ? std::string("正在下载并加载音源脚本；本次获取的脚本会恢复到应用中")
-        : source_task == LxTask::Import ? std::string("正在导入所选脚本，移除的源可通过重新导入恢复")
+        : task == LxTask::Subscribe ? std::string("正在拉取并校验订阅音源源码…")
+        : task == LxTask::Fetch ? std::string("正在下载并加载音源脚本；本次获取的脚本会恢复到应用中")
+        : task == LxTask::Import ? std::string("正在导入所选脚本，移除的源可通过重新导入恢复")
         : (source_fetch_summary().empty()
             ? (c.model.ui.settings.source_smart_switch
                 ? std::string("按") + music::source_name(source_order_platform()) + " · " + music::quality_name(c.model.ui.settings.quality) + "排序；五个平台独立检测，不自动删除 JS。"
@@ -1746,15 +1761,22 @@ static void source_tab_scripts(Ctx& c, const Rect& area) {
                     {head.x + 20, head.y + 46 + header_extra, head.w - 40, 18}, Style().font(10.5f));
     c.ui.tooltip({head.x + 20, head.y + 46 + header_extra, head.w - 40, 18}, note);
 
+    if (!subs.empty()) {
+        auto sub_update_style = Style().ghost().font(10.5f);
+        sub_update_style.disabled = task != LxTask::None;
+        if (c.ui.button("更新订阅", {head.right() - 244, head.y + 74 + header_extra, 76, 26}, sub_update_style))
+            lx_update_all_subscriptions();
+    }
     auto check_style = Style().ghost().font(10.5f);
     check_style.disabled = lx_sources_loading() || lx_source_check_busy() || !c.model.ui.settings.lane_enable[0];
     if (c.ui.button("重新检测", {head.right() - 160, head.y + 74 + header_extra, 76, 26}, check_style)) lx_check_sources(true);
     const bool on = lane_toggle(c, music::Lane::JsSource, {head.right() - 62, head.y + 76 + header_extra, 40, 22});
     const auto check_note = on && !source_check_status().empty() ? source_check_status() : on ? std::string("启动时静默测速一轮；之后仅手动重新检测") : std::string("已停用：取流只走自带接口");
-    c.ui.draw_text(ellipsize(c.ui, check_note, head.w - 200, 11),
-                   {head.x + 20, head.y + 78 + header_extra, head.w - 200, 18},
+    const float check_note_w = std::max(40.0f, head.w - (subs.empty() ? 200.0f : 284.0f));
+    c.ui.draw_text(ellipsize(c.ui, check_note, check_note_w, 11),
+                   {head.x + 20, head.y + 78 + header_extra, check_note_w, 18},
                    on ? c.th.label2 : c.th.red, Style().font(11.0f));
-    c.ui.tooltip({head.x + 20, head.y + 78 + header_extra, head.w - 200, 18}, check_note);
+    c.ui.tooltip({head.x + 20, head.y + 78 + header_extra, check_note_w, 18}, check_note);
 
     c.ui.draw_text("音源智能切换", {head.x + 20, head.y + 112 + header_extra, 160, 20}, c.th.label, Style().font(12).weight(600));
     bool smart = c.model.ui.settings.source_smart_switch;
@@ -1773,7 +1795,7 @@ static void source_tab_scripts(Ctx& c, const Rect& area) {
     const int rows = int(good.size()) + (show_bad ? int(bad.size()) : 0);
     if (rows == 0) {
         c.ui.empty_state(good.empty() && bad.empty() ? "还没有音源脚本" : "没有可用的音源脚本",
-                         good.empty() && bad.empty() ? "点「导入音源」选一个 .js，或用「打开目录」把脚本放进去"
+                         good.empty() && bad.empty() ? "点「链接订阅」输入音源源码链接，或点「导入音源」选择本地 .js"
                                                      : ("有 " + std::to_string(bad.size()) + " 个未加载或已移除，点「查看原因」可恢复或查看详情"),
                          {body.x, body.y + 16, body.w, 100});
     } else {
@@ -1804,12 +1826,23 @@ static void source_tab_scripts(Ctx& c, const Rect& area) {
                 if (!source_drag.file.empty() && c.ui.pointer_available() && body.contains(input.mouse.x, input.mouse.y) && row.contains(input.mouse.x, input.mouse.y)) source_drag.target = item.file;
                 if (!source_drag.file.empty() && source_drag.target == item.file) c.ui.fill_rect({row.x, row.y, row.w, 2}, c.th.tint);
             }
-            const float name_w = item.fixed ? std::max(24.0f, text_w - 64) : text_w;
-            c.ui.draw_text(ellipsize(c.ui, item.name, name_w, 12.5f, 600),
+            std::string title = item.name;
+            if (!item.version.empty()) title += " v" + item.version;
+            const float badges_w = (item.fixed ? 62.0f : 0.0f) + (item.subscribed ? 38.0f : 0.0f);
+            const float name_w = std::max(24.0f, text_w - badges_w);
+            c.ui.draw_text(ellipsize(c.ui, title, name_w, 12.5f, 600),
                            {row.x + left, row.y + 8, name_w, 18}, is_good ? c.th.label : c.th.label2,
                            Style().font(12.5f).weight(600));
-            if (item.fixed) c.ui.draw_text("固定使用", {row.x + left + name_w + 6, row.y + 10, 56, 16}, c.th.tint, Style().font(10));
-            c.ui.tooltip({row.x + left, row.y + 8, text_w, 18}, item.name + (item.fixed ? " · 固定使用" : ""));
+            float badge_x = row.x + left + name_w + 6.0f;
+            if (item.subscribed) {
+                c.ui.draw_text("订阅", {badge_x, row.y + 10, 32, 16}, c.th.tint, Style().font(10));
+                badge_x += 36.0f;
+            }
+            if (item.fixed) c.ui.draw_text("固定使用", {badge_x, row.y + 10, 56, 16}, c.th.tint, Style().font(10));
+            std::string name_tip = title;
+            if (item.subscribed) name_tip += " · 订阅源\n" + item.subscription_url;
+            if (item.fixed) name_tip += " · 固定使用";
+            c.ui.tooltip({row.x + left, row.y + 8, text_w, 18}, name_tip);
             if (is_good) {
                 const float cell_w = text_w / 5;
                 for (size_t p = 0; p < item.platforms.size(); ++p) {
@@ -1833,6 +1866,11 @@ static void source_tab_scripts(Ctx& c, const Rect& area) {
                 std::string detail = item.health;
                 if (!item.error.empty()) detail += (detail.empty() ? "" : "\n\n") + item.error;
                 if (detail.empty()) detail = "脚本已加载，样本尚未检测。";
+                if (!item.version.empty()) detail += "\n\n版本：" + item.version;
+                if (item.subscribed) {
+                    detail += "\n订阅链接：" + item.subscription_url;
+                    if (!item.subscription_status.empty()) detail += "\n订阅状态：" + item.subscription_status;
+                }
                 error_details = {true, item.name, detail + "\n\n文件：" + item.file};
             }
             if (c.ui.button(item.removed ? "恢复" : "移除", {actions_x + 132, action_y, 50, 24}, action_style)) {
@@ -3129,6 +3167,116 @@ static void artist_chooser_dialog(Ctx& c) {
     if (picked >= 0) { artist_chooser.open = false; open_track_artist(artist_chooser.track, picked); }
 }
 
+static void source_subscription_dialog(Ctx& c) {
+    auto& state = c.model.ui;
+    const Rect box = Rect::centered(c.W / 2, c.H / 2,
+        std::min(680.0f, c.W - 40.0f), std::min(560.0f, c.H - 44.0f));
+    c.ui.dialog("在线音源链接与订阅", "输入音源 JS 源码链接直接导入；加入订阅后支持一键更新", &state.source_sub_open, box);
+    if (!state.source_sub_open) return;
+
+    const auto task = player::source_task();
+    const bool busy = task != LxTask::None;
+
+    const Rect url_box{box.x + 20, box.y + 84, box.w - 148, 32};
+    c.ui.input(&state.source_sub_url, url_box, Style().font(11.5f).hint("输入音源源码链接，例如 https://m-api.ceseet.me/script"));
+    auto import_btn = Style().primary().font(11.5f);
+    import_btn.disabled = busy || lx::sub::trim_ascii(state.source_sub_url).empty();
+    const bool enter = c.ui.pointer_available() && c.ui.focused_id() == &state.source_sub_url &&
+        c.ui.input().key_pressed[KEY_ENTER];
+    if (c.ui.button(task == LxTask::Subscribe ? "拉取中…" : "拉取并导入",
+                    {box.right() - 120, box.y + 84, 100, 32}, import_btn) ||
+        (enter && !import_btn.disabled)) {
+        lx_import_source_url(state.source_sub_url, state.source_sub_save);
+    }
+
+    c.ui.checkbox(&state.source_sub_save, "加入订阅列表（支持后续更新）",
+                  {box.x + 20, box.y + 124, 236, 24}, Style().font(11));
+    bool auto_update = lx_subscriptions_auto_update();
+    if (c.ui.checkbox(&auto_update, "启动时自动更新订阅",
+                      {box.x + 268, box.y + 124, 190, 24}, Style().font(11))) {
+        lx_set_subscriptions_auto_update(auto_update);
+    }
+
+    const std::string status_line = (task == LxTask::Subscribe && !source_fetch_progress().empty())
+        ? source_fetch_progress()
+        : (!source_fetch_summary().empty()
+            ? source_fetch_summary()
+            : std::string("支持返回 LX 音源 JS 的 http/https 链接（含无 .js 后缀接口），支持 ETag 增量更新"));
+    const Rect status_rect{box.x + 20, box.y + 154, box.w - 40, 18};
+    c.ui.muted_text(ellipsize(c.ui, status_line, status_rect.w, 10.5f), status_rect, Style().font(10.5f));
+    c.ui.tooltip(status_rect, status_line);
+
+    c.ui.fill_rect({box.x + 20, box.y + 178, box.w - 40, 1}, c.th.separator);
+
+    const auto& subs = lx_source_subscriptions();
+    c.ui.draw_text("已订阅音源（" + std::to_string(subs.size()) + "）",
+                   {box.x + 20, box.y + 190, box.w - 150, 22}, c.th.label, Style().font(12.5f).weight(600));
+    auto update_all_style = Style().font(11);
+    update_all_style.disabled = busy || subs.empty();
+    if (c.ui.button("全部更新", {box.right() - 108, box.y + 186, 88, 26}, update_all_style)) {
+        lx_update_all_subscriptions();
+    }
+
+    const Rect list_area{box.x + 20, box.y + 220, box.w - 40, std::max(40.0f, box.h - 278)};
+    if (subs.empty()) {
+        c.ui.empty_state("暂无已订阅音源",
+                         "在上方粘贴音源源码链接并勾选「加入订阅列表」，即可在此管理与一键更新",
+                         {list_area.x, list_area.y + 12, list_area.w, std::min(120.0f, list_area.h)});
+    } else {
+        std::string update_id, remove_id, copy_url;
+        c.ui.scroll(list_area, int(subs.size()), 72.0f, [&](int i, const Rect& row) {
+            const auto& sub = subs[size_t(i)];
+            const Rect card{row.x, row.y + 2, row.w, row.h - 6};
+            c.ui.fill_rect(card, c.th.fill3.scaled_alpha(0.55f), 8.0f);
+            const float right_actions = 178.0f;
+            const float text_w = std::max(40.0f, card.w - right_actions - 24.0f);
+
+            std::string heading = sub.name.empty() ? sub.file : sub.name;
+            if (!sub.version.empty()) heading += " v" + sub.version;
+            const std::string badge = sub.last_status.empty() ? std::string() : sub.last_status;
+            const float badge_w = badge.empty() ? 0.0f : std::min(140.0f, c.ui.text_width(badge, 10.0f) + 8.0f);
+            const float title_w = std::max(30.0f, text_w - badge_w - (badge.empty() ? 0.0f : 8.0f));
+            c.ui.draw_text(ellipsize(c.ui, heading, title_w, 12.0f, 600),
+                           {card.x + 12, card.y + 8, title_w, 18}, c.th.label, Style().font(12.0f).weight(600));
+            if (!badge.empty()) {
+                c.ui.draw_text(ellipsize(c.ui, badge, badge_w, 10.0f),
+                               {card.x + 12 + title_w + 8, card.y + 10, badge_w, 16},
+                               sub.last_ok ? c.th.tint : c.th.red, Style().font(10.0f));
+            }
+            c.ui.muted_text(ellipsize(c.ui, sub.url, text_w, 10.5f),
+                            {card.x + 12, card.y + 28, text_w, 16}, Style().font(10.5f));
+            const std::string meta = "更新于 " + lx::sub::format_timestamp(sub.updated_at) + " · " + sub.file;
+            c.ui.draw_text(ellipsize(c.ui, meta, text_w, 10.0f),
+                           {card.x + 12, card.y + 46, text_w, 14}, c.th.label3, Style().font(10.0f));
+
+            std::string tip = heading + "\n链接：" + sub.url + "\n文件：" + sub.file +
+                "\n更新于：" + lx::sub::format_timestamp(sub.updated_at);
+            if (!sub.author.empty()) tip += "\n作者：" + sub.author;
+            if (!sub.description.empty()) tip += "\n说明：" + sub.description;
+            if (!sub.last_status.empty()) tip += "\n状态：" + sub.last_status;
+            c.ui.tooltip({card.x + 8, card.y + 4, text_w + 8, card.h - 8}, tip);
+
+            const float ay = card.y + (card.h - 24.0f) * 0.5f;
+            auto row_btn = Style().ghost().font(10.5f);
+            auto upd_btn = row_btn;
+            upd_btn.disabled = busy;
+            if (c.ui.button("更新", {card.right() - 170, ay, 50, 24}, upd_btn)) update_id = sub.id;
+            if (c.ui.button("复制", {card.right() - 114, ay, 50, 24}, row_btn)) copy_url = sub.url;
+            if (c.ui.button("退订", {card.right() - 58, ay, 50, 24}, row_btn)) remove_id = sub.id;
+        });
+        if (!update_id.empty()) lx_update_subscription(update_id);
+        if (!copy_url.empty()) { c.ui.set_clipboard(copy_url); toast("已复制订阅链接"); }
+        if (!remove_id.empty()) lx_remove_subscription(remove_id);
+    }
+
+    const float foot_y = box.bottom() - 44.0f;
+    c.ui.muted_text(ellipsize(c.ui, "退订会保留本地 .js 脚本；如需停用请在音源列表移除", box.w - 130, 10.0f),
+                    {box.x + 20, foot_y + 6, box.w - 130, 18}, Style().font(10.0f));
+    if (c.ui.button("关闭", {box.right() - 100, foot_y, 80, 28}, Style().ghost().font(11))) {
+        state.source_sub_open = false;
+    }
+}
+
 static void playback_source_dialog(Ctx& c) {
     auto& state = playback_source_chooser;
     if (!state.open) return;
@@ -3359,7 +3507,7 @@ static void compose(aino::Ui& ui, Ctx& c) {
     static std::string previous_scope;
     const auto current_scope = std::to_string(c.model.ui.tab) + "/" + c.model.playlist.playlist.key + "/" + c.model.playlist.catalog.id + (c.model.ui.queue_open ? "/queue" : "");
     if (previous_scope != current_scope) { focused_selection = nullptr; c.model.ui.keyboard_list_target.clear(); previous_scope = current_scope; }
-    const bool modal = c.model.ui.close_dialog || artist_chooser.open || playback_source_chooser.open || error_details.open || c.model.ui.notifications_open || c.model.ui.restore_preview_open || c.model.ui.lyric_match_open || c.model.ui.shortcuts_open || c.model.ui.playlist_add_open || !c.model.ui.remove_playlist_key.empty() || c.model.ui.clear_action != ClearAction::None;
+    const bool modal = c.model.ui.close_dialog || artist_chooser.open || playback_source_chooser.open || error_details.open || c.model.ui.notifications_open || c.model.ui.restore_preview_open || c.model.ui.lyric_match_open || c.model.ui.shortcuts_open || c.model.ui.playlist_add_open || c.model.ui.source_sub_open || !c.model.ui.remove_playlist_key.empty() || c.model.ui.clear_action != ClearAction::None;
     // 浮层在本帧关闭、或按钮在本帧清掉焦点时，不能把同一批按键再交给播放快捷键。
     const bool had_focus_at_start = ui.focused_id() != nullptr;
     const bool shortcuts_blocked_at_start = modal || c.model.ui.quick_open || song_menu.active ||
@@ -3405,6 +3553,7 @@ static void compose(aino::Ui& ui, Ctx& c) {
     else if (c.model.ui.lyric_match_open) lyric_match_dialog(c);
     else if (c.model.ui.restore_preview_open && !error_details.open) restore_preview_dialog(c);
     else if (playback_source_chooser.open) playback_source_dialog(c);
+    else if (c.model.ui.source_sub_open && !error_details.open) source_subscription_dialog(c);
     else if (c.model.ui.playlist_add_open) playlist_add_dialog(c);
     else if (c.model.ui.quick_open) quick_search_dialog(c);
     else if (c.model.ui.shortcuts_open) shortcuts_dialog(c);
