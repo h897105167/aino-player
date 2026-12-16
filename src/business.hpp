@@ -229,6 +229,37 @@ struct Snapshot : PlaybackState {
     long long buffered_ms = 0;
 };
 
+struct ForegroundShortcutSettings {
+    bool enabled = true;
+    // 0 播放/暂停, 1 上一首, 2 下一首, 3 音量+, 4 音量-, 5 快退 5 秒, 6 快进 5 秒, 7 快速搜索
+    std::array<int, 8> keys{{0, 3, 4, 1, 2, 3, 4, 5}};
+    std::array<int, 8> modifiers{{0, 1, 1, 0, 0, 0, 0, 1}};
+    bool operator==(const ForegroundShortcutSettings& o) const {
+        return enabled == o.enabled && keys == o.keys && modifiers == o.modifiers;
+    }
+};
+inline const std::vector<std::string>& fg_shortcut_keys() {
+    static const std::vector<std::string> names{
+        "Space", "Up", "Down", "Left", "Right",
+        "S", "K", "F", "P", "L", "J", "M", "N", "B",
+        "F2", "F3", "F4", "F6", "F7", "F8", "F9", "停用"
+    };
+    return names;
+}
+inline const std::vector<std::string>& fg_shortcut_modifiers() {
+    static const std::vector<std::string> names{"无", "Ctrl", "Alt", "Shift", "Ctrl+Shift"};
+    return names;
+}
+inline std::string fg_shortcut_label(const ForegroundShortcutSettings& s, int i) {
+    if (i < 0 || i >= int(s.keys.size())) return "停用";
+    const auto& keys = fg_shortcut_keys();
+    const auto& mods = fg_shortcut_modifiers();
+    const int k = std::clamp(s.keys[size_t(i)], 0, int(keys.size()) - 1);
+    if (k == int(keys.size()) - 1) return "停用";
+    const int m = std::clamp(s.modifiers[size_t(i)], 0, int(mods.size()) - 1);
+    return m == 0 ? keys[size_t(k)] : mods[size_t(m)] + "+" + keys[size_t(k)];
+}
+
 struct QuickResult { music::Track track; std::string playlist_key; int kind = 0; std::string title, detail; };
 struct UiState {
     std::string query = "周杰伦";
@@ -244,6 +275,7 @@ struct UiState {
     int quick_cursor = 0;
     bool quick_scroll_to_top = true;
     platform::ShortcutSettings shortcuts;
+    ForegroundShortcutSettings fg_shortcuts;
     std::string shortcut_error;
     std::string shortcut_status;
     std::string quick_query, download_playlist_key;
@@ -680,6 +712,11 @@ void load(UiState& state) {
             v = read_line_value(line, ("shortcut_key_" + std::to_string(i)).c_str()); if (!v.empty()) state.shortcuts.keys[size_t(i)] = config_integer(v, state.shortcuts.keys[size_t(i)], 0, 14);
             v = read_line_value(line, ("shortcut_mod_" + std::to_string(i)).c_str()); if (!v.empty()) state.shortcuts.modifiers[size_t(i)] = config_integer(v, state.shortcuts.modifiers[size_t(i)], 0, 3);
         }
+        v = read_line_value(line, "fg_shortcuts_enabled"); if (!v.empty()) state.fg_shortcuts.enabled = v != "0";
+        for (int i = 0; i < 8; ++i) {
+            v = read_line_value(line, ("fg_shortcut_key_" + std::to_string(i)).c_str()); if (!v.empty()) state.fg_shortcuts.keys[size_t(i)] = config_integer(v, state.fg_shortcuts.keys[size_t(i)], 0, 21);
+            v = read_line_value(line, ("fg_shortcut_mod_" + std::to_string(i)).c_str()); if (!v.empty()) state.fg_shortcuts.modifiers[size_t(i)] = config_integer(v, state.fg_shortcuts.modifiers[size_t(i)], 0, 4);
+        }
         v = read_line_value(line, "volume");
         if (!v.empty()) { double value = 0; if (js::finite_number(v, value)) state.volume = config_volume(value); }
         v = read_line_value(line, "normalize_volume");
@@ -802,6 +839,8 @@ bool save(UiState& state) {
     std::fprintf(f, "volume=%d\n", int(state.volume));
     std::fprintf(f, "shortcuts_enabled=%d\n", state.shortcuts.enabled);
     for (int i = 0; i < 4; ++i) std::fprintf(f, "shortcut_key_%d=%d\nshortcut_mod_%d=%d\n", i, state.shortcuts.keys[size_t(i)], i, state.shortcuts.modifiers[size_t(i)]);
+    std::fprintf(f, "fg_shortcuts_enabled=%d\n", state.fg_shortcuts.enabled);
+    for (int i = 0; i < 8; ++i) std::fprintf(f, "fg_shortcut_key_%d=%d\nfg_shortcut_mod_%d=%d\n", i, state.fg_shortcuts.keys[size_t(i)], i, state.fg_shortcuts.modifiers[size_t(i)]);
     std::fprintf(f, "normalize_volume=%d\ngapless=%d\n", state.normalize_volume, state.gapless);
     std::fprintf(f, "eq_enabled=%d\neq_preamp=%d\n", state.equalizer.enabled, state.equalizer.preamp_db);
     for (size_t i = 0; i < state.equalizer.gains_db.size(); ++i) std::fprintf(f, "eq_band_%zu=%d\n", i, state.equalizer.gains_db[i]);
