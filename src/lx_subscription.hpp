@@ -89,7 +89,7 @@ inline std::string format_timestamp(long long epoch_seconds) {
 #else
     if (!localtime_r(&tt, &tm_val)) return "未知时间";
 #endif
-    char buf[32];
+    char buf[64];
     std::snprintf(buf, sizeof buf, "%04d-%02d-%02d %02d:%02d",
                   tm_val.tm_year + 1900, tm_val.tm_mon + 1, tm_val.tm_mday,
                   tm_val.tm_hour, tm_val.tm_min);
