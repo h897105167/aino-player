@@ -480,7 +480,7 @@ JNIEXPORT jstring JNICALL Java_com_aino_player_core_NativeCore_nativeSearch(
                ",\"name\":" + js::quote(music::source_name(r.source)) +
                ",\"ok\":" + std::string(r.ok ? "true" : "false") +
                ",\"count\":" + std::to_string(r.count) +
-               ",\"error\":" + js::quote(r.error) + "}";
+               ",\"error\":" + js::quote(r.err) + "}";
     }
     out += "]}";
     return to_jstring(env, out);
@@ -622,7 +622,7 @@ JNIEXPORT jboolean JNICALL Java_com_aino_player_core_NativeCore_nativeToggleFavo
     music::Track track;
     if (!decode_track_json(from_jstring(env, j_track_json), track)) return JNI_FALSE;
     std::lock_guard<std::mutex> lock(g_lib_mu);
-    const bool added = g_library.toggle_favorite(track);
+    const bool added = g_library.toggle(track);
     std::string err;
     save_library_locked(err);
     return added ? JNI_TRUE : JNI_FALSE;
